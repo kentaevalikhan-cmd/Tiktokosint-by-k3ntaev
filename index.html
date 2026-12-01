@@ -1,0 +1,567 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>TikTok OSINT</title>
+<style>
+  :root { --bg:#0d0f14; --panel:#161a22; --line:#242a36; --txt:#e8ecf3; --dim:#8b95a7; --acc:#25f4ee; --acc2:#fe2c55; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:15px/1.5 -apple-system,Segoe UI,Roboto,sans-serif; }
+  main { max-width:900px; margin:0 auto; padding:44px 20px 90px; }
+  h1 { font-size:32px; margin:0 0 6px; letter-spacing:-.5px; }
+  h1 span { color:var(--acc); }
+  .sub { color:var(--dim); margin:0 0 22px; }
+  form { display:flex; gap:10px; }
+  input[type=text] { flex:1; padding:14px 16px; border-radius:12px; border:1px solid var(--line); background:var(--panel); color:var(--txt); font-size:16px; }
+  input[type=text]:focus, textarea:focus { outline:none; border-color:var(--acc); }
+  button { padding:14px 24px; border-radius:12px; border:0; background:var(--acc); color:#04121a; font-weight:700; font-size:16px; cursor:pointer; }
+  button:disabled { opacity:.55; cursor:progress; }
+  button.ghost { background:#11151d; color:var(--txt); border:1px solid var(--line); font-weight:500; padding:9px 16px; font-size:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:20px; margin-top:18px; }
+  .err { border-color:var(--acc2); color:#ffb3c1; }
+  .dim { color:var(--dim); }
+  .profile { display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+  .avatar { width:76px; height:76px; border-radius:50%; object-fit:cover; border:2px solid var(--line); background:#000; }
+  .nick { font-size:22px; font-weight:700; display:flex; align-items:center; gap:8px; }
+  .badge { color:var(--acc); }
+  .handle { color:var(--dim); }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(108px,1fr)); gap:10px; margin-top:18px; }
+  .stat { background:#11151d; border:1px solid var(--line); border-radius:12px; padding:12px; }
+  .stat b { display:block; font-size:19px; }
+  .stat span { color:var(--dim); font-size:11px; text-transform:uppercase; letter-spacing:.4px; }
+  .row { display:flex; gap:10px; padding:7px 0; border-bottom:1px dashed var(--line); font-size:14px; flex-wrap:wrap; }
+  .row:last-child { border:0; }
+  .row i { color:var(--dim); font-style:normal; min-width:132px; }
+  .mono { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:13px; word-break:break-all; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; }
+  .chip { padding:7px 12px; border-radius:999px; border:1px solid var(--line); font-size:13px; text-decoration:none; color:var(--txt); background:#11151d; }
+  .chip.found { border-color:var(--acc); color:var(--acc); }
+  .chip.not_found { opacity:.35; text-decoration:line-through; }
+  .chip.unknown { opacity:.6; }
+  .links a { display:inline-block; margin:0 10px 8px 0; color:var(--acc); font-size:13px; }
+  h3 { margin:24px 0 10px; font-size:12px; text-transform:uppercase; letter-spacing:.8px; color:var(--dim); }
+  details { margin-top:16px; }
+  summary { cursor:pointer; color:var(--dim); font-size:14px; }
+  pre { background:#0a0d12; border:1px solid var(--line); border-radius:12px; padding:14px; overflow:auto; font-size:12px; max-height:420px; }
+  textarea { width:100%; margin-top:8px; padding:10px; border-radius:10px; border:1px solid var(--line); background:#0a0d12; color:var(--txt); font:12px/1.6 ui-monospace,Menlo,monospace; }
+  a { color:var(--acc); }
+  .tag { font-size:11px; color:var(--dim); border:1px solid var(--line); border-radius:6px; padding:1px 6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>TikTok <span>OSINT</span></h1>
+  <p class="sub">Пробив по username: профиль, ID, контакты из био, след на других площадках</p>
+
+  <form id="f">
+    <input id="u" type="text" placeholder="@username" autocomplete="off" spellcheck="false" required />
+    <button id="b">Найти</button>
+  </form>
+
+  <div id="out"></div>
+
+  <details style="margin-top:26px">
+    <summary>Настройки: CORS-прокси</summary>
+    <p class="dim" style="font-size:13px">По одному на строку, <code>{url}</code> заменяется на адрес запроса. Основной — corsproxy.io с ключом; остальные — фолбэк.</p>
+    <textarea id="proxies" rows="6"></textarea>
+    <button type="button" class="ghost" id="saveCfg" style="margin-top:10px">Сохранить</button>
+    <button type="button" class="ghost" id="resetCfg" style="margin-top:10px">Сбросить</button>
+    <span id="cfgState" class="dim" style="font-size:13px;margin-left:10px"></span>
+  </details>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ===================== конфиг ===================== */
+  var LS_CFG   = 'ttosint.cfg.v1';
+  var LS_CACHE = 'ttosint.cache.v1';
+  var CACHE_TTL = 10 * 60 * 1000;
+
+  var DEF_PROXIES = [
+    'https://corsproxy.io/?key=025c03d6&url={url}',
+    'https://api.allorigins.win/raw?url={url}',
+    'https://api.allorigins.win/get?url={url}'
+  ];
+
+  var PROXIES = loadCfg() || DEF_PROXIES.slice();
+
+  /* ===================== утилиты ===================== */
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fmt(n) { return new Intl.NumberFormat('ru-RU').format(n || 0); }
+  function num(v) { return (typeof v === 'number') ? v : null; }
+  function safeJson(s) { try { return JSON.parse(s); } catch (e) { return null; } }
+
+  /* ===================== слой прокси ===================== */
+  async function proxiedFetch(url, opt) {
+    opt = opt || {};
+    var needle  = opt.needle  || null;
+    var timeout = opt.timeout || 16000;
+    var lastErr = null;
+
+    for (var i = 0; i < PROXIES.length; i++) {
+      var tpl = PROXIES[i];
+      var target = tpl.indexOf('{url}') >= 0
+        ? tpl.replace('{url}', encodeURIComponent(url))
+        : url;
+      var ctrl = new AbortController();
+      var timer = setTimeout(function () { ctrl.abort(); }, timeout);
+      try {
+        var res = await fetch(target, { signal: ctrl.signal, redirect: 'follow' });
+        var text = await res.text();
+        var status = res.status;
+
+        /* allorigins /get отдаёт JSON-обёртку */
+        if (target.indexOf('allorigins.win/get') >= 0) {
+          var j = safeJson(text);
+          if (j) {
+            status = (j.status && j.status.http_code) || status;
+            text = (typeof j.contents === 'string') ? j.contents : '';
+          }
+        }
+
+        if (!text) { lastErr = new Error('пустой ответ'); continue; }
+        if (needle && text.indexOf(needle) < 0) { lastErr = new Error('нет ожидаемого маркера'); continue; }
+        return { text: text, status: status, via: tpl };
+      } catch (e) {
+        lastErr = e;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw lastErr || new Error('все прокси недоступны');
+  }
+
+  async function directFetch(url, timeout) {
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, timeout || 9000);
+    try {
+      var res = await fetch(url, { signal: ctrl.signal, redirect: 'follow' });
+      return { text: await res.text(), status: res.status };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /* ===================== разбор TikTok ===================== */
+  var RE_NEW  = /<script[^>]*id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/i;
+  var RE_OLD  = /<script[^>]*id="SIGI_STATE"[^>]*>([\s\S]*?)<\/script>/i;
+  var RE_GONE = /couldn['\u2019]t find this account|could not find this account/i;
+
+  function extract(html, username) {
+    var u = username.toLowerCase();
+
+    var mNew = html.match(RE_NEW);
+    if (mNew) {
+      var j = safeJson(mNew[1]);
+      var d = j && j.__DEFAULT_SCOPE__ && j.__DEFAULT_SCOPE__['webapp.user-detail'];
+      if (d) {
+        if ((d.statusCode || 0) !== 0) return { notFound: true };
+        if (d.userInfo && d.userInfo.user) return { data: d.userInfo };
+      }
+    }
+
+    var mOld = html.match(RE_OLD);
+    if (mOld) {
+      var j2 = safeJson(mOld[1]);
+      var user = j2 && j2.UserModule && j2.UserModule.users && j2.UserModule.users[u];
+      if (user) return { data: { user: user, stats: (j2.UserModule.stats && j2.UserModule.stats[u]) || {} } };
+    }
+
+    if (RE_GONE.test(html)) return { notFound: true };
+    return null;
+  }
+
+  function contactsFrom(text) {
+    var out = { emails: [], phones: [], handles: [], urls: [] };
+    if (!text) return out;
+    out.emails = Array.from(new Set(text.match(/[\w.+-]+@[\w-]+\.[\w.-]{2,}/g) || []));
+    out.phones = Array.from(new Set((text.match(/\+?\d[\d\s().-]{7,}\d/g) || [])
+      .map(function (s) { return s.trim(); })
+      .filter(function (s) {
+        var d = s.replace(/\D/g, '').length;
+        return d >= 9 && d <= 15;
+      })));
+    out.handles = Array.from(new Set((text.match(/@[a-zA-Z0-9._]{2,32}/g) || [])
+      .map(function (s) { return s.toLowerCase(); })));
+    out.urls = Array.from(new Set(text.match(/https?:\/\/[^\s,)"]+/g) || []));
+    return out;
+  }
+
+  function shape(info, url, username) {
+    var user = info.user || {};
+    var st = info.stats || {};
+    var bio = user.signature || '';
+    return {
+      username: user.uniqueId || username,
+      nickname: user.nickname || null,
+      userId: user.id || null,
+      secUid: user.secUid || null,
+      verified: !!user.verified,
+      privateAccount: !!user.privateAccount,
+      region: user.region || null,
+      createdAt: user.createTime ? new Date(user.createTime * 1000).toISOString() : null,
+      bio: bio,
+      bioLink: (user.bioLink && user.bioLink.link) || null,
+      avatar: user.avatarLarger || user.avatarMedium || null,
+      stats: {
+        followers: num(st.followerCount),
+        following: num(st.followingCount),
+        friends: num(st.friendCount),
+        likes: num(st.heart != null ? st.heart : st.heartCount),
+        videos: num(st.videoCount)
+      },
+      contacts: contactsFrom(bio),
+      url: url,
+      partial: false
+    };
+  }
+
+  /* фолбэк: официальный oEmbed TikTok (минимум данных, но стабилен) */
+  async function oembed(username) {
+    var target = 'https://www.tiktok.com/oembed?url=' +
+      encodeURIComponent('https://www.tiktok.com/@' + username);
+    try {
+      var r = await proxiedFetch(target, { needle: 'author_name', timeout: 12000 });
+      var j = safeJson(r.text);
+      if (!j || !j.author_name) return null;
+      return {
+        username: j.author_unique_id || username,
+        nickname: j.author_name,
+        userId: null, secUid: null, verified: false, privateAccount: false,
+        region: null, createdAt: null, bio: '', bioLink: null,
+        avatar: j.thumbnail_url || null,
+        stats: {},
+        contacts: { emails: [], phones: [], handles: [], urls: [] },
+        url: 'https://www.tiktok.com/@' + username,
+        partial: true
+      };
+    } catch (e) { return null; }
+  }
+
+  async function lookup(username) {
+    var url = 'https://www.tiktok.com/@' + encodeURIComponent(username) + '?lang=en';
+    var html = null;
+
+    try {
+      var r = await proxiedFetch(url, { needle: '__UNIVERSAL_DATA_FOR_REHYDRATION__' });
+      html = r.text;
+    } catch (e) { /* пробуем старую разметку */ }
+
+    if (!html) {
+      try {
+        var r2 = await proxiedFetch(url, { needle: 'SIGI_STATE' });
+        html = r2.text;
+      } catch (e) {}
+    }
+
+    if (html) {
+      var parsed = extract(html, username);
+      if (parsed && parsed.notFound) throw new Error('Пользователь с таким ником не найден');
+      if (parsed && parsed.data) return shape(parsed.data, url, username);
+    }
+
+    var oe = await oembed(username);
+    if (oe) return oe;
+
+    throw new Error('Данные получить не удалось: прокси отдали ошибку или TikTok вернул капчу. Попробуй ещё раз или добавь свой прокси в настройках внизу.');
+  }
+
+  /* ===================== кросс-площадки ===================== */
+  var PLATFORMS = [
+    {
+      name: 'GitHub', icon: '\uD83D\uDC19',
+      link: function (u) { return 'https://github.com/' + u; },
+      probe: function (u) { return 'https://api.github.com/users/' + u; },
+      direct: true,
+      detect: function (s) { return s === 200 ? 'found' : s === 404 ? 'not_found' : 'unknown'; }
+    },
+    {
+      name: 'Reddit', icon: '\uD83D\uDC7D',
+      link: function (u) { return 'https://www.reddit.com/user/' + u; },
+      probe: function (u) { return 'https://www.reddit.com/user/' + u + '/about.json'; },
+      direct: true,
+      detect: function (s, b) { return s === 200 && b.indexOf('"name"') >= 0 ? 'found' : s === 404 ? 'not_found' : 'unknown'; }
+    },
+    {
+      name: 'Telegram', icon: '\u2708\uFE0F',
+      link: function (u) { return 'https://t.me/' + u; },
+      probe: function (u) { return 'https://t.me/' + u; },
+      detect: function (s, b) { return b.indexOf('tgme_page_title') >= 0 ? 'found' : 'not_found'; }
+    },
+    {
+      name: 'YouTube', icon: '\u25B6\uFE0F',
+      link: function (u) { return 'https://www.youtube.com/@' + u; },
+      probe: function (u) { return 'https://www.youtube.com/@' + u; },
+      detect: function (s, b) { return s === 404 ? 'not_found' : (s === 200 && b.indexOf('og:title') >= 0) ? 'found' : 'unknown'; }
+    },
+    {
+      name: 'Instagram', icon: '\uD83D\uDCF8',
+      link: function (u) { return 'https://www.instagram.com/' + u + '/'; },
+      probe: function (u) { return 'https://www.instagram.com/' + u + '/'; },
+      detect: function (s, b) {
+        if (/this page isn['\u2019]t available|sorry, this page/i.test(b)) return 'not_found';
+        if (b.indexOf('"username"') >= 0) return 'found';
+        return 'unknown';
+      }
+    },
+    {
+      name: 'X / Twitter', icon: '\uD835\uDD4F',
+      link: function (u) { return 'https://x.com/' + u; },
+      probe: function (u) { return 'https://x.com/' + u; },
+      detect: function (s, b) {
+        if (/this account doesn['\u2019]t exist/i.test(b)) return 'not_found';
+        if (b.indexOf('og:title') >= 0) return 'found';
+        return 'unknown';
+      }
+    },
+    {
+      name: 'SoundCloud', icon: '\uD83C\uDFA7',
+      link: function (u) { return 'https://soundcloud.com/' + u; },
+      probe: function (u) { return 'https://soundcloud.com/' + u; },
+      detect: function (s) { return s === 200 ? 'found' : s === 404 ? 'not_found' : 'unknown'; }
+    },
+    {
+      name: 'VK', icon: '\uD83C\uDD65',
+      link: function (u) { return 'https://vk.com/' + u; },
+      probe: function (u) { return 'https://vk.com/' + u; },
+      detect: function (s, b) { return /page_block|profile_info/i.test(b) ? 'found' : 'unknown'; }
+    }
+  ];
+
+  async function checkPlatform(p, username) {
+    var link = p.link(username);
+    var probe = p.probe(username);
+    var r = null;
+
+    if (p.direct) {
+      try { r = await directFetch(probe, 8000); } catch (e) { r = null; }
+    }
+    if (!r) {
+      try { r = await proxiedFetch(probe, { timeout: 12000 }); } catch (e) { r = null; }
+    }
+    if (!r) return { name: p.name, icon: p.icon, url: link, state: 'unknown' };
+
+    var state = 'unknown';
+    try { state = p.detect(r.status, r.text); } catch (e) {}
+    return { name: p.name, icon: p.icon, url: link, state: state };
+  }
+
+  async function pool(items, limit, worker) {
+    var out = new Array(items.length);
+    var i = 0;
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async function () {
+      while (i < items.length) {
+        var idx = i++;
+        out[idx] = await worker(items[idx]);
+      }
+    }));
+    return out;
+  }
+
+  function chipHtml(list) {
+    return list.map(function (x) {
+      var mark = x.state === 'found' ? ' \u2713' : x.state === 'not_found' ? ' \u2715' : ' ?';
+      return '<a class="chip ' + x.state + '" href="' + esc(x.url) + '" target="_blank" rel="noopener">' +
+        x.icon + ' ' + esc(x.name) + mark + '</a>';
+    }).join('');
+  }
+
+  /* ===================== deep links ===================== */
+  function deepLinks(p) {
+    var u = p.username;
+    var q = encodeURIComponent('"' + u + '"');
+    var list = [
+      { label: 'Google: ник в кавычках', url: 'https://www.google.com/search?q=' + q },
+      { label: 'Google: только TikTok', url: 'https://www.google.com/search?q=' + encodeURIComponent('site:tiktok.com "' + u + '"') },
+      { label: 'Яндекс', url: 'https://yandex.ru/search/?text=' + q },
+      { label: 'Bing', url: 'https://www.bing.com/search?q=' + q },
+      { label: 'Поиск в TikTok', url: 'https://www.tiktok.com/search/user?q=' + encodeURIComponent(u) }
+    ];
+    if (p.avatar) {
+      list.push({ label: 'Реверс аватарки', url: 'https://yandex.ru/images/search?rpt=imageview&url=' + encodeURIComponent(p.avatar) });
+    }
+    if (p.bio) {
+      list.push({ label: 'Поиск по тексту био', url: 'https://www.google.com/search?q=' + encodeURIComponent('"' + p.bio.slice(0, 100) + '"') });
+    }
+    return list;
+  }
+
+  /* ===================== рендер ===================== */
+  function avatarSrc(u) {
+    if (!u) return '';
+    return 'https://corsproxy.io/?key=025c03d6&url=' + encodeURIComponent(u);
+  }
+
+  function renderProfile(p) {
+    var st = p.stats || {};
+    var c = p.contacts || { emails: [], phones: [], handles: [] };
+
+    var statsArr = [
+      ['Подписчики', st.followers],
+      ['Подписки', st.following],
+      ['Лайки', st.likes],
+      ['Видео', st.videos],
+      ['Друзья', st.friends]
+    ].filter(function (x) { return typeof x[1] === 'number'; });
+
+    var rows = [
+      p.userId && ['User ID', '<span class="mono">' + esc(p.userId) + '</span>'],
+      p.secUid && ['secUid', '<span class="mono">' + esc(p.secUid) + '</span>'],
+      p.region && ['Регион', esc(p.region)],
+      p.createdAt && ['Аккаунт создан', esc(new Date(p.createdAt).toLocaleString('ru-RU'))],
+      p.privateAccount && ['Закрытый аккаунт', 'да'],
+      p.bioLink && ['Ссылка из био', '<a href="' + esc(p.bioLink) + '" target="_blank" rel="noopener">' + esc(p.bioLink) + '</a>'],
+      c.emails.length && ['Email', '<span class="mono">' + c.emails.map(esc).join(', ') + '</span>'],
+      c.phones.length && ['Телефон', '<span class="mono">' + c.phones.map(esc).join(', ') + '</span>'],
+      c.handles.length && ['Упоминания', '<span class="mono">' + c.handles.map(esc).join(', ') + '</span>']
+    ].filter(Boolean);
+
+    var links = deepLinks(p).map(function (l) {
+      return '<a href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.label) + ' \u2192</a>';
+    }).join('');
+
+    return '' +
+      '<div class="card">' +
+        '<div class="profile">' +
+          (p.avatar
+            ? '<img class="avatar" src="' + esc(avatarSrc(p.avatar)) + '" alt="" onerror="this.onerror=null;this.src=\'' + esc(p.avatar) + '\'">'
+            : '') +
+          '<div>' +
+            '<div class="nick">' + esc(p.nickname || p.username) +
+              (p.verified ? '<span class="badge">\u2714</span>' : '') +
+              (p.partial ? ' <span class="tag">частично (oEmbed)</span>' : '') +
+            '</div>' +
+            '<div class="handle">@' + esc(p.username) + '</div>' +
+          '</div>' +
+        '</div>' +
+
+        (statsArr.length
+          ? '<div class="stats">' + statsArr.map(function (x) {
+              return '<div class="stat"><b>' + fmt(x[1]) + '</b><span>' + x[0] + '</span></div>';
+            }).join('') + '</div>'
+          : '') +
+
+        (p.bio ? '<h3>Био</h3><div>' + esc(p.bio) + '</div>' : '') +
+
+        (rows.length ? '<h3>Детали</h3>' + rows.map(function (r) {
+          return '<div class="row"><i>' + r[0] + '</i><div>' + r[1] + '</div></div>';
+        }).join('') : '') +
+
+        '<h3>Другие площадки</h3>' +
+        '<div class="chips" id="chips"><span class="dim" style="font-size:13px">\u043F\u0440\u043E\u0432\u0435\u0440\u044F\u044E\u2026</span></div>' +
+
+        '<h3>Куда копать дальше</h3>' +
+        '<div class="links">' + links + '</div>' +
+
+        '<details><summary>Сырой JSON</summary><pre>' + esc(JSON.stringify(p, null, 2)) + '</pre></details>' +
+      '</div>';
+  }
+
+  /* ===================== кэш ===================== */
+  function cacheGet(k) {
+    try {
+      var all = JSON.parse(localStorage.getItem(LS_CACHE) || '{}');
+      var hit = all[k];
+      if (hit && Date.now() - hit.at < CACHE_TTL) return hit.data;
+    } catch (e) {}
+    return null;
+  }
+
+  function cacheSet(k, data) {
+    try {
+      var all = JSON.parse(localStorage.getItem(LS_CACHE) || '{}');
+      all[k] = { at: Date.now(), data: data };
+      localStorage.setItem(LS_CACHE, JSON.stringify(all));
+    } catch (e) {}
+  }
+
+  /* ===================== настройки прокси ===================== */
+  function loadCfg() {
+    try {
+      var s = JSON.parse(localStorage.getItem(LS_CFG) || 'null');
+      return Array.isArray(s) && s.length ? s : null;
+    } catch (e) { return null; }
+  }
+
+  function initCfg() {
+    var ta = $('proxies');
+    var saved = loadCfg();
+    if (saved) ta.value = saved.join('\n');
+
+    $('saveCfg').addEventListener('click', function () {
+      var lines = ta.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+      if (lines.length) {
+        localStorage.setItem(LS_CFG, JSON.stringify(lines));
+        PROXIES = lines;
+        $('cfgState').textContent = 'сохранено, ' + lines.length + ' шт.';
+      } else {
+        resetCfg();
+      }
+    });
+
+    function resetCfg() {
+      localStorage.removeItem(LS_CFG);
+      PROXIES = DEF_PROXIES.slice();
+      ta.value = DEF_PROXIES.join('\n');
+      $('cfgState').textContent = 'сброшено на встроенные';
+    }
+
+    $('resetCfg').addEventListener('click', resetCfg);
+  }
+
+  /* ===================== запуск ===================== */
+  var out = $('out');
+  var btn = $('b');
+
+  initCfg();
+
+  $('f').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var username = $('u').value.trim().replace(/^@/, '').toLowerCase();
+
+    if (!/^[a-z0-9._]{1,24}$/.test(username)) {
+      out.innerHTML = '<div class="card err">Некорректный ник: латиница, цифры, точка и подчёркивание, до 24 символов.</div>';
+      return;
+    }
+
+    btn.disabled = true;
+    out.innerHTML = '<div class="card dim">Собираю данные…</div>';
+
+    var profile = cacheGet(username);
+
+    try {
+      if (!profile) {
+        profile = await lookup(username);
+        cacheSet(username, profile);
+      }
+      out.innerHTML = renderProfile(profile);
+    } catch (err) {
+      out.innerHTML = '<div class="card err">' + esc(err.message || err) + '</div>';
+      btn.disabled = false;
+      return;
+    }
+
+    /* кросс-проверка в фоне */
+    pool(PLATFORMS, 3, function (p) { return checkPlatform(p, username); })
+      .then(function (list) {
+        var target = $('chips');
+        if (target) target.innerHTML = chipHtml(list);
+      })
+      .catch(function () {
+        var target = $('chips');
+        if (target) target.innerHTML = '<span class="dim" style="font-size:13px">Проверка не удалась — открой ссылки вручную.</span>';
+      })
+      .finally(function () { btn.disabled = false; });
+  });
+})();
+</script>
+</body>
+</html>
